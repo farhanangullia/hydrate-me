@@ -1,283 +1,251 @@
 import { Image } from 'expo-image';
-import * as Notifications from 'expo-notifications';
-import React, { useEffect, useState } from 'react';
-import { Alert, Platform, StyleSheet, TouchableOpacity, View } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
+import { useEffect, useRef, useState } from 'react';
+import { Pressable, StyleSheet, View } from 'react-native';
 
-import { ThemedText } from '@/components/ThemedText';
-import { ThemedView } from '@/components/ThemedView';
-import { Colors } from '@/constants/Colors';
-import { useColorScheme } from '@/hooks/useColorScheme';
-import { useHydration } from '@/hooks/useHydration';
+import { CloseIcon, SparkIcon } from '@/components/icons';
+import { RoundButton } from '@/components/RoundButton';
+import { Screen } from '@/components/Screen';
+import { Sticker } from '@/components/Sticker';
+import { StickerButton } from '@/components/StickerButton';
+import { Body, Display, Label, Strong } from '@/components/Text';
+import { WeekChart } from '@/components/WeekChart';
+import { Vessel } from '@/components/Vessel';
+import { useHydration } from '@/context/HydrationContext';
+import { now } from '@/lib/clock';
+import { formatCount, formatMl, formatTime, greeting, shortDate } from '@/lib/format';
+import { nextReminder } from '@/lib/schedule';
+import { celebrate, confirm, tap } from '@/lib/ui';
+import { lift, outline, radius } from '@/theme/tokens';
+import { useTheme } from '@/theme/useTheme';
 
-// Configure notifications
-Notifications.setNotificationHandler({
-  handleNotification: async () => ({
-    shouldShowBanner: true,
-    shouldShowList: true,
-    shouldPlaySound: true,
-    shouldSetBadge: false,
-  }),
-});
+const QUICK_GAP = 8;
 
-// Configure notifications for both platforms
-const configureNotifications = async () => {
-  // Configure Android notification channel
-  if (Platform.OS === 'android') {
-    await Notifications.setNotificationChannelAsync('hydration-reminders', {
-      name: 'Hydration Reminders',
-      importance: Notifications.AndroidImportance.HIGH,
-      vibrationPattern: [0, 250, 250, 250],
-      lightColor: '#0a7ea4',
-      sound: 'default',
-      enableVibrate: true,
-      showBadge: false,
-    });
-  }
-  
-  // iOS notification settings are configured in app.json and handled automatically
-  // The app icon and color will be used automatically for iOS notifications
-};
-
-export default function HomeScreen() {
-  const colorScheme = useColorScheme();
-  const {
-    hydrationData,
-    settings,
-    isLoading,
-    addWaterIntake,
-    resetDailyIntake,
-    scheduleReminder,
-    cancelReminders,
-    getProgressPercentage,
-  } = useHydration();
-  const [nextReminder, setNextReminder] = useState<Date | null>(null);
+export default function TodayScreen() {
+  const { colors } = useTheme();
+  const h = useHydration();
+  const [clock, setClock] = useState(now);
+  const wasMet = useRef<boolean | null>(null);
+  const [rowWidth, setRowWidth] = useState(0);
 
   useEffect(() => {
-    requestNotificationPermissions();
-    configureNotifications();
+    if (!h.ready) return;
+    if (wasMet.current !== null && h.goalMet && !wasMet.current) celebrate();
+    wasMet.current = h.goalMet;
+  }, [h.goalMet, h.ready]);
+
+  useEffect(() => {
+    const tick = setInterval(() => setClock(now()), 30_000);
+    return () => clearInterval(tick);
   }, []);
 
-  useEffect(() => {
-    if (hydrationData.isReminderEnabled) {
-      scheduleReminder();
-      const trigger = new Date(Date.now() + hydrationData.reminderInterval * 60 * 1000);
-      setNextReminder(trigger);
-    } else {
-      cancelReminders();
-      setNextReminder(null);
-    }
-  }, [hydrationData.reminderInterval, hydrationData.isReminderEnabled]);
+  const columns = h.settings.quickAmounts.length === 4 ? 2 : Math.min(3, h.settings.quickAmounts.length);
+  const quickWidth = rowWidth ? (rowWidth - QUICK_GAP * (columns - 1)) / columns - lift : undefined;
+  const percent = Math.round((h.total / h.settings.dailyGoal) * 100);
+  const remaining = Math.max(0, h.settings.dailyGoal - h.total);
 
-  const requestNotificationPermissions = async () => {
-    if (Platform.OS !== 'web') {
-      const { status: existingStatus } = await Notifications.getPermissionsAsync();
-      let finalStatus = existingStatus;
-      
-      if (existingStatus !== 'granted') {
-        const { status } = await Notifications.requestPermissionsAsync();
-        finalStatus = status;
-      }
-      
-      if (finalStatus !== 'granted') {
-        Alert.alert('Permission Required', 'Please enable notifications to receive hydration reminders.');
-        return;
-      }
-    }
-  };
-
-  const formatTime = (date: Date) => {
-    return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  };
-
-  if (isLoading) {
-    return (
-      <SafeAreaView style={styles.safeArea}>
-        <ThemedView style={styles.container}>
-          <ThemedText>Loading...</ThemedText>
-        </ThemedView>
-      </SafeAreaView>
-    );
-  }
+  const nudge = {
+    unsupported: 'Phone only',
+    off: 'Off',
+    blocked: 'Blocked',
+    failed: 'Unavailable',
+    pending: '…',
+    on: formatNext(h.reminderAnchor, h.settings, clock),
+  }[h.reminderStatus];
+  const metDays = h.week.filter((d) => d.met).length;
 
   return (
-    <SafeAreaView style={styles.safeArea}>
-      <ThemedView style={styles.container}>
-        <View style={styles.header}>
-          <Image
-            source={require('@/assets/images/icon.png')}
-            style={styles.logo}
-            contentFit="contain"
-          />
-          <ThemedText type="title" style={styles.title}>KEEP HYDRATING!!!</ThemedText>
+    <Screen>
+      <View style={styles.header}>
+        <View style={{ flex: 1 }}>
+          <Label>{shortDate()}</Label>
+          <Display size={34}>{greeting()}</Display>
+          <Body tone="soft">
+            {h.goalMet
+              ? 'Goal done. Anything more is a bonus.'
+              : h.total === 0
+                ? 'Nothing logged yet. First sip sets the pace.'
+                : `${formatMl(remaining)} to go.`}
+          </Body>
         </View>
+        <Image source={require('@/assets/images/mascot.png')} style={styles.mascot} contentFit="contain" />
+      </View>
 
-        <View style={styles.progressContainer}>
-          <View style={[styles.progressBar, { backgroundColor: Colors[colorScheme ?? 'light'].progressBackground }]}>
-            <View 
-              style={[
-                styles.progressFill, 
-                { 
-                  width: `${getProgressPercentage()}%`,
-                  backgroundColor: Colors[colorScheme ?? 'light'].tint
-                }
-              ]} 
-            />
-          </View>
-          <ThemedText style={styles.progressText}>
-            {hydrationData.totalIntake}ml / {hydrationData.dailyGoal}ml
-          </ThemedText>
-          <ThemedText style={styles.percentageText}>
-            {Math.round(getProgressPercentage())}% of daily goal
-          </ThemedText>
-        </View>
-
-        <View style={styles.quickAddContainer}>
-          <ThemedText type="subtitle" style={styles.sectionTitle}>Quick Add</ThemedText>
-          <View style={styles.buttonRow}>
-            {settings.customAmounts.map((amount, index) => (
-              <TouchableOpacity 
-                key={index}
-                style={[styles.addButton, { backgroundColor: Colors[colorScheme ?? 'light'].tint }]}
-                onPress={() => addWaterIntake(amount)}
-              >
-                <ThemedText style={[styles.buttonText, { color: Colors[colorScheme ?? 'light'].buttonText }]}>
-                  {amount >= 1000 ? `${amount / 1000}L` : `${amount}ml`}
-                </ThemedText>
-              </TouchableOpacity>
-            ))}
-          </View>
-        </View>
-
-        <View style={styles.infoContainer}>
-          <ThemedText type="subtitle" style={styles.sectionTitle}>Today&apos;s Stats</ThemedText>
-          <View style={[styles.statRow, { borderBottomColor: Colors[colorScheme ?? 'light'].border }]}>
-            <ThemedText>Last drink:</ThemedText>
-            <ThemedText style={styles.statValue}>
-              {formatTime(hydrationData.lastDrink)}
-            </ThemedText>
-          </View>
-          {nextReminder && (
-            <View style={[styles.statRow, { borderBottomColor: Colors[colorScheme ?? 'light'].border }]}>
-              <ThemedText>Next reminder:</ThemedText>
-              <ThemedText style={styles.statValue}>
-                {formatTime(nextReminder)}
-              </ThemedText>
+      <Sticker padding={0}>
+        <View style={styles.hero}>
+          <Vessel level={h.progress} width={116} />
+          <View style={{ flex: 1 }}>
+            <Label>Today</Label>
+            <View style={styles.bigNumber}>
+              <Display size={44}>{formatCount(h.total)}</Display>
+              <Strong tone="soft" size={15}>
+                ml
+              </Strong>
             </View>
-          )}
-          <View style={[styles.statRow, { borderBottomColor: Colors[colorScheme ?? 'light'].border }]}>
-            <ThemedText>Reminder interval:</ThemedText>
-            <ThemedText style={styles.statValue}>
-              {hydrationData.reminderInterval} minutes
-            </ThemedText>
+            <Body tone="soft" size={15}>
+              of {formatMl(h.settings.dailyGoal)} goal
+            </Body>
+            <View style={styles.badgeRow}>
+              {h.goalMet ? (
+                <View style={[styles.badge, { backgroundColor: colors.coral, borderColor: colors.line }]}>
+                  <SparkIcon color={colors.onCoral} size={14} />
+                  <Strong size={13} tone="onCoral">
+                    Goal met
+                  </Strong>
+                </View>
+              ) : (
+                <View style={[styles.badge, { backgroundColor: colors.sand, borderColor: colors.line }]}>
+                  <Strong size={13} style={{ color: '#371533' }}>
+                    {percent}%
+                  </Strong>
+                </View>
+              )}
+            </View>
           </View>
         </View>
+        <View style={[styles.stats, { borderTopColor: colors.line }]}>
+          <Stat label="Last sip" value={h.lastSipAt ? formatTime(h.lastSipAt) : '—'} />
+          <View style={[styles.statDivider, { backgroundColor: colors.line }]} />
+          <Stat label="Next nudge" value={nudge} />
+        </View>
+      </Sticker>
 
-        <TouchableOpacity 
-          style={[styles.resetButton, { borderColor: Colors[colorScheme ?? 'light'].tint }]}
-          onPress={resetDailyIntake}
-        >
-          <ThemedText style={[styles.resetButtonText, { color: Colors[colorScheme ?? 'light'].tint }]}>
-            Reset Daily Intake
-          </ThemedText>
-        </TouchableOpacity>
-      </ThemedView>
-    </SafeAreaView>
+      <View style={styles.section}>
+        <Label>Log a drink</Label>
+        <View style={styles.quickRow} onLayout={(e) => setRowWidth(e.nativeEvent.layout.width)}>
+          {h.settings.quickAmounts.map((amount, i) => (
+            <StickerButton
+              key={`${amount}-${i}`}
+              label={`+ ${formatMl(amount)}`}
+              size="lg"
+              haptic="medium"
+              onPress={() => h.addSip(amount)}
+              style={{ width: quickWidth }}
+            />
+          ))}
+        </View>
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <Label>Last 7 days</Label>
+          <Label tone={h.streak > 0 ? 'coral' : 'soft'}>{h.streak > 0 ? `${h.streak} day streak` : 'No streak yet'}</Label>
+        </View>
+        <Sticker>
+          <WeekChart days={h.week} />
+          <Body tone="soft" size={13} style={{ marginTop: 12 }}>
+            {metDays === 0 ? 'No days at goal yet this week.' : `${metDays} of 7 days at goal.`}
+          </Body>
+        </Sticker>
+      </View>
+
+      <View style={styles.section}>
+        <View style={styles.sectionHead}>
+          <Label>Sips today</Label>
+          {h.sips.length > 0 && (
+            <Pressable
+              hitSlop={10}
+              onPress={() =>
+                confirm({
+                  title: 'Start the day over?',
+                  message: 'This clears every sip logged today.',
+                  action: 'Clear',
+                  onConfirm: () => {
+                    tap('medium');
+                    h.clearToday();
+                  },
+                })
+              }>
+              <Label tone="danger">Clear</Label>
+            </Pressable>
+          )}
+        </View>
+        <Sticker padding={0}>
+          {h.sips.length === 0 ? (
+            <View style={styles.empty}>
+              <Strong>Empty glass.</Strong>
+              <Body tone="soft" size={14} align="center">
+                Tap one of the buttons above when you drink something.
+              </Body>
+            </View>
+          ) : (
+            h.sips.map((sip, i) => (
+              <View
+                key={sip.id}
+                style={[
+                  styles.sipRow,
+                  i > 0 && {
+                    borderTopWidth: outline,
+                    borderTopColor: colors.line,
+                  },
+                ]}>
+                <Strong size={15} style={{ width: 84 }}>
+                  {formatTime(new Date(sip.at))}
+                </Strong>
+                <Body style={{ flex: 1 }}>{formatMl(sip.amount)}</Body>
+                <RoundButton accessibilityLabel={`Remove ${formatMl(sip.amount)}`} onPress={() => h.removeSip(sip.id)}>
+                  <CloseIcon color={colors.ink} size={14} />
+                </RoundButton>
+              </View>
+            ))
+          )}
+        </Sticker>
+      </View>
+    </Screen>
+  );
+}
+
+function formatNext(
+  anchor: Date | null,
+  settings: { reminderInterval: number; wakeStart: number; wakeEnd: number },
+  from: Date,
+) {
+  if (!anchor) return '…';
+  const next = nextReminder(anchor, settings.reminderInterval, settings, from);
+  if (!next) return '…';
+  const sameDay = next.toDateString() === from.toDateString();
+  return sameDay ? formatTime(next) : `Tomorrow ${formatTime(next)}`;
+}
+
+function Stat({ label, value }: { label: string; value: string }) {
+  return (
+    <View style={styles.stat}>
+      <Label size={11}>{label}</Label>
+      <Strong size={17}>{value}</Strong>
+    </View>
   );
 }
 
 const styles = StyleSheet.create({
-  safeArea: {
-    flex: 1,
-  },
-  container: {
-    flex: 1,
-    padding: 20,
-    paddingTop: 10,
-  },
-  header: {
+  header: { flexDirection: 'row', alignItems: 'flex-end', gap: 12 },
+  mascot: { width: 92, height: 92, marginRight: -8, marginBottom: -6 },
+  hero: { flexDirection: 'row', alignItems: 'center', gap: 18, padding: 18 },
+  bigNumber: { flexDirection: 'row', alignItems: 'baseline', gap: 5 },
+  badgeRow: { flexDirection: 'row', marginTop: 12 },
+  badge: {
+    flexDirection: 'row',
     alignItems: 'center',
-    marginBottom: 30,
-    marginTop: 10,
+    gap: 5,
+    paddingHorizontal: 11,
+    height: 30,
+    borderRadius: radius.pill,
+    borderWidth: outline,
   },
-  logo: {
-    height: 80,
-    width: 120,
-    marginBottom: 10,
-  },
-  title: {
-    fontSize: 28,
-    fontWeight: 'bold',
-  },
-  progressContainer: {
-    alignItems: 'center',
-    marginBottom: 30,
-  },
-  progressBar: {
-    width: '100%',
-    height: 20,
-    backgroundColor: '#E0E0E0',
-    borderRadius: 10,
-    overflow: 'hidden',
-    marginBottom: 10,
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 10,
-  },
-  progressText: {
-    fontSize: 18,
-    fontWeight: 'bold',
-    marginBottom: 5,
-  },
-  percentageText: {
-    fontSize: 14,
-    opacity: 0.7,
-  },
-  quickAddContainer: {
-    marginBottom: 30,
-  },
-  sectionTitle: {
-    marginBottom: 15,
-    fontSize: 18,
-    fontWeight: '600',
-  },
-  buttonRow: {
+  stats: { flexDirection: 'row', borderTopWidth: outline },
+  stat: { flex: 1, paddingVertical: 12, paddingHorizontal: 18, gap: 2 },
+  statDivider: { width: outline },
+  section: { gap: 10 },
+  sectionHead: {
     flexDirection: 'row',
     justifyContent: 'space-between',
-  },
-  addButton: {
-    flex: 1,
-    padding: 15,
-    borderRadius: 10,
-    marginHorizontal: 5,
     alignItems: 'center',
   },
-  buttonText: {
-    fontWeight: 'bold',
-    fontSize: 16,
-  },
-  infoContainer: {
-    marginBottom: 30,
-  },
-  statRow: {
+  quickRow: { flexDirection: 'row', flexWrap: 'wrap', gap: QUICK_GAP },
+  empty: { padding: 24, alignItems: 'center', gap: 4 },
+  sipRow: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
-    paddingVertical: 8,
-    borderBottomWidth: 1,
-    borderBottomColor: '#E0E0E0',
-  },
-  statValue: {
-    fontWeight: '600',
-  },
-  resetButton: {
-    borderWidth: 2,
-    borderRadius: 10,
-    padding: 15,
     alignItems: 'center',
-  },
-  resetButtonText: {
-    fontWeight: 'bold',
-    fontSize: 16,
+    paddingVertical: 12,
+    paddingHorizontal: 16,
+    gap: 8,
   },
 });
