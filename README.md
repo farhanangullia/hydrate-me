@@ -54,6 +54,13 @@ store/          raw captures and rendered App Store screenshots
 theme/          colour tokens, fonts, radii
 ```
 
+## Building with Xcode 26
+
+App Store submissions must be built with the iOS 26 SDK. Two things make that work on Expo SDK 53:
+
+- `eas.json` sets `ios.image` to `latest` so EAS Build uses Xcode 26 instead of the SDK 53 default (Xcode 16.4).
+- `plugins/withFmtConstevalFix.js` patches the vendored `fmt` header during pod install, because Apple clang 21 (Xcode 26.4+) rejects fmt 11's consteval checks. Drop the plugin once the project moves to a React Native release with fmt 12.1 or newer.
+
 ## Releasing
 
 Version 2.0.0 is set in `app.json` and `package.json`. The runtime version policy is `appVersion`, so a new store build is required for each version bump.
